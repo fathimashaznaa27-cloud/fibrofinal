@@ -1,3 +1,4 @@
+
 """TensorFlow/Keras model loading, inspection, preprocessing, inference, and Grad-CAM service."""
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ UNSUITABLE_REJECTION_MESSAGE = "Please upload an appropriate uterine ultrasound 
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png"}
 ALLOWED_PIL_FORMATS = {"JPEG", "PNG"}
 
-
 @dataclass
 class ModelMetadata:
     path: Path
@@ -46,9 +46,8 @@ class ModelMetadata:
     gradcam_ready: bool = False
     error: str | None = None
 
-
 def inspect_keras_archive(model_path: Path) -> dict[str, Any]:
-    """Read config.json from a .keras zip archive without requiring full deserialization."""
+    """Read config.json from a .keras zip archive."""
     info: dict[str, Any] = {
         "exists": model_path.exists(),
         "path": str(model_path),
@@ -57,6 +56,7 @@ def inspect_keras_archive(model_path: Path) -> dict[str, Any]:
         "conv2d_layers": [],
         "raw_error": None,
     }
+
     if not model_path.exists():
         return info
 
@@ -66,7 +66,7 @@ def inspect_keras_archive(model_path: Path) -> dict[str, Any]:
                 info["raw_error"] = "Archive does not contain config.json"
                 return info
             config = json.loads(zf.read("config.json").decode("utf-8"))
-    except Exception as exc:  # pragma: no cover
+    except Exception as exc:
         info["raw_error"] = str(exc)
         return info
 
@@ -79,25 +79,31 @@ def inspect_keras_archive(model_path: Path) -> dict[str, Any]:
             cls_name = node.get("class_name")
             module = node.get("module", "")
             cfg = node.get("config", {}) if isinstance(node.get("config"), dict) else {}
+
             if cls_name:
                 if cls_name in {"Rescaling", "Normalization", "CenterCrop", "Resizing", "Lambda"}:
                     prep_layers.append(f"{cls_name}({cfg})")
+
                 if cls_name in {"Conv2D", "SeparableConv2D", "DepthwiseConv2D"} and cfg.get("name"):
                     conv_layers.append(str(cfg.get("name")))
+
                 if module and not module.startswith("keras.") and not module.startswith("tf_keras."):
                     custom_classes.add(f"{module}.{cls_name}")
+
             for value in node.values():
                 walk(value)
+
         elif isinstance(node, list):
             for item in node:
                 walk(item)
 
     walk(config)
+
     info["custom_classes"] = sorted(custom_classes)
     info["preprocessing_layers"] = prep_layers
     info["conv2d_layers"] = conv_layers
-    return info
 
+    return info
 
 class FibroLensModelService:
     """Singleton service managing both trained Keras models and Grad-CAM."""
@@ -122,20 +128,22 @@ class FibroLensModelService:
             BASE_DIR / "deployment_models",
             BASE_DIR.parent / "deployment_models",
         ]
+
         target_name = configured_path.name.lower()
         target_stem = configured_path.stem.lower()
 
         for directory in search_dirs:
             if not directory.is_dir():
                 continue
+
             for item in directory.iterdir():
-                if not item.is_file():
-                    continue
-                if item.name.lower() == target_name:
+                if item.is_file() and item.name.lower() == target_name:
                     return item.resolve()
+
             for item in directory.iterdir():
                 if not item.is_file():
                     continue
+
                 if item.suffix.lower() in {".keras", ".h5"} and (
                     item.stem.lower() == target_stem or keyword in item.stem.lower()
                 ):
@@ -152,7 +160,6 @@ class FibroLensModelService:
     ) -> Any:
         errors: list[str] = []
 
-        # 1) TensorFlow Keras 3 with safe_mode=False (allows Lambda / TFOpLambda)
         try:
             return tf.keras.models.load_model(
                 str(model_path),
@@ -161,7 +168,6 @@ class FibroLensModelService:
                 safe_mode=False,
             )
         except TypeError:
-            # Older TF versions do not accept safe_mode kwarg
             try:
                 return tf.keras.models.load_model(
                     str(model_path),
@@ -173,7 +179,6 @@ class FibroLensModelService:
         except Exception as exc:
             errors.append(f"tf.keras(safe_mode=False): {exc}")
 
-        # 2) Standalone keras package (if model was saved directly via `import keras`)
         try:
             import keras as standalone_keras
 
@@ -186,7 +191,6 @@ class FibroLensModelService:
         except Exception as exc:
             errors.append(f"keras: {exc}")
 
-        # 3) Legacy tf_keras (Keras 2 compatibility for Colab TF <= 2.15 exports)
         try:
             import tf_keras
 
@@ -204,7 +208,7 @@ class FibroLensModelService:
         """Load both .keras models once during application startup."""
         try:
             import tensorflow as tf
-        except Exception as exc:  # pragma: no cover
+        except Exception as exc:
             err = f"TensorFlow runtime unavailable: {exc}"
             self.suitability_meta.error = err
             self.hybrid_meta.error = err
@@ -228,6 +232,7 @@ class FibroLensModelService:
             label="Suitability Checker",
             inspect_gradcam=False,
         )
+
         self.hybrid_model, self.hybrid_meta = self._load_single_model(
             tf=tf,
             model_path=hybrid_path,
@@ -248,6 +253,7 @@ class FibroLensModelService:
         inspect_gradcam: bool,
     ) -> tuple[Any, ModelMetadata]:
         meta = ModelMetadata(path=model_path)
+
         if not model_path.exists():
             meta.error = (
                 f"{label} model file not found at {model_path}. "
@@ -265,6 +271,7 @@ class FibroLensModelService:
 
             input_shape = self._extract_shape(model.input_shape)
             output_shape = self._extract_shape(model.output_shape)
+
             if not input_shape or len(input_shape) < 4:
                 raise ValueError(f"Unexpected model input_shape: {model.input_shape}")
 
@@ -304,17 +311,22 @@ class FibroLensModelService:
                 preprocess_mode,
                 meta.gradcam_layer_name,
             )
+
             return model, meta
+
         except Exception as exc:
             archive_info = inspect_keras_archive(model_path)
             custom_hint = ""
+
             if archive_info.get("custom_classes"):
                 custom_hint = (
                     f" Detected custom classes in archive: {archive_info['custom_classes']}. "
                     "Register any missing classes in backend/custom_layers.py."
                 )
+
             meta.error = f"Failed to load {label}: {exc}.{custom_hint}"
             logger.exception(meta.error)
+
             return None, meta
 
     @staticmethod
@@ -322,8 +334,10 @@ class FibroLensModelService:
         if isinstance(raw_shape, list) and raw_shape:
             if isinstance(raw_shape[0], (tuple, list)):
                 raw_shape = raw_shape[0]
+
         if isinstance(raw_shape, (tuple, list)):
             return [int(d) if d is not None else None for d in raw_shape]
+
         return None
 
     @staticmethod
@@ -332,9 +346,11 @@ class FibroLensModelService:
 
         def visit(layer: Any) -> None:
             cls_name = layer.__class__.__name__
+
             if cls_name in {"Rescaling", "Normalization", "Resizing", "CenterCrop"}:
                 cfg = layer.get_config() if hasattr(layer, "get_config") else {}
                 found.append(f"{cls_name}({cfg})")
+
             if hasattr(layer, "layers"):
                 for sub in layer.layers:
                     visit(sub)
@@ -346,28 +362,37 @@ class FibroLensModelService:
     def _resolve_preprocess_mode(configured: str, embedded: list[str]) -> str:
         if configured and configured.lower() != "auto":
             return configured.lower()
+
         joined = " ".join(embedded)
+
         if "Rescaling" in joined or "Normalization" in joined:
             return "raw_0_255"
+
         return "rescale_0_1"
 
     @staticmethod
     def validate_and_decode_image(file_bytes: bytes, filename: str) -> Image.Image:
         ext = Path(filename or "").suffix.lower()
+
         if ext not in ALLOWED_EXTENSIONS:
             raise ValueError("Unsupported file type. Please upload a JPG, JPEG, or PNG image.")
+
         if not file_bytes or len(file_bytes) > settings.MAX_UPLOAD_BYTES:
             raise ValueError(
                 f"Image must be non-empty and under {settings.MAX_UPLOAD_SIZE_MB} MB."
             )
+
         try:
             with Image.open(io.BytesIO(file_bytes)) as img:
                 if img.format not in ALLOWED_PIL_FORMATS:
                     raise ValueError("Invalid image format. Only JPG, JPEG, and PNG are allowed.")
                 img.verify()
+
             decoded = Image.open(io.BytesIO(file_bytes))
             decoded.load()
+
             return decoded
+
         except UnidentifiedImageError as exc:
             raise ValueError("Uploaded file is not a valid readable image.") from exc
         except ValueError:
@@ -382,15 +407,19 @@ class FibroLensModelService:
 
         target_mode = "L" if meta.input_channels == 1 else "RGB"
         converted = image.convert(target_mode)
+
         resized = converted.resize(
-            (meta.input_width, meta.input_height), Image.Resampling.BILINEAR
+            (meta.input_width, meta.input_height),
+            Image.Resampling.BILINEAR,
         )
+
         arr = np.asarray(resized, dtype=np.float32)
 
         if meta.input_channels == 1 and arr.ndim == 2:
             arr = np.expand_dims(arr, axis=-1)
 
         mode = meta.preprocess_mode
+
         if mode == "raw_0_255":
             pass
         elif mode == "rescale_0_1":
@@ -411,9 +440,12 @@ class FibroLensModelService:
     def create_thumbnail_data_url(image: Image.Image, max_size: int = 320) -> str:
         thumb = image.convert("RGB")
         thumb.thumbnail((max_size, max_size), Image.Resampling.LANCZOS)
+
         buf = io.BytesIO()
         thumb.save(buf, format="JPEG", quality=82)
+
         encoded = base64.b64encode(buf.getvalue()).decode("ascii")
+
         return f"data:image/jpeg;base64,{encoded}"
 
     @staticmethod
@@ -426,42 +458,54 @@ class FibroLensModelService:
 
         if flat.ndim == 0:
             score = float(flat)
+
             if score < 0.0 or score > 1.0:
                 score = float(1.0 / (1.0 + np.exp(-score)))
+
             return float(1.0 - score) if invert_sigmoid else score
 
         if flat.ndim == 1 and flat.shape[0] == 1:
             score = float(flat[0])
+
             if score < 0.0 or score > 1.0:
                 score = float(1.0 / (1.0 + np.exp(-score)))
+
             return float(1.0 - score) if invert_sigmoid else score
 
         if flat.ndim == 1 and flat.shape[0] >= 2:
             probs = flat
+
             if np.any(probs < 0.0) or not np.isclose(np.sum(probs), 1.0, atol=1e-2):
                 exp = np.exp(probs - np.max(probs))
                 probs = exp / np.sum(exp)
+
             idx = min(max(positive_index, 0), probs.shape[0] - 1)
+
             return float(probs[idx])
 
         raise ValueError(f"Unsupported binary model output shape: {raw_output.shape}")
 
     @staticmethod
     def _passes_ultrasound_domain_check(image: Image.Image) -> tuple[bool, str | None]:
-        """Screen out obvious non-ultrasound images (e.g. full-color photos or bright documents)."""
+        """Screen out obvious non-ultrasound images."""
         rgb = np.asarray(image.convert("RGB"), dtype=np.float32)
+
         chroma = np.max(rgb, axis=-1) - np.min(rgb, axis=-1)
         mean_chroma = float(np.mean(chroma))
         colorful_fraction = float(np.mean(chroma > 25.0))
 
-        # Uterine B-mode ultrasounds are grayscale (even with small Doppler/caliper overlays).
         if colorful_fraction > 0.30 and mean_chroma > 15.0:
             return (
                 False,
                 "The uploaded image contains widespread full-color content inconsistent with a uterine ultrasound scan.",
             )
 
-        luma = 0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]
+        luma = (
+            0.299 * rgb[..., 0]
+            + 0.587 * rgb[..., 1]
+            + 0.114 * rgb[..., 2]
+        )
+
         if float(np.mean(luma)) > 205.0:
             return (
                 False,
@@ -471,16 +515,23 @@ class FibroLensModelService:
         return True, None
 
     def check_suitability(self, image: Image.Image) -> dict[str, Any]:
-        """Run Stage 1 suitability gate using the already-loaded suitability model."""
+        """Run Stage 1 suitability gate."""
         domain_ok, domain_reason = self._passes_ultrasound_domain_check(image)
+
         suit_tensor = self.preprocess_image(image, self.suitability_meta)
         suit_pred = self.suitability_model.predict(suit_tensor, verbose=0)
+
         suitability_score = self._extract_binary_score(
             suit_pred,
             positive_index=settings.SUITABILITY_POSITIVE_CLASS_INDEX,
         )
-        is_suitable = domain_ok and (suitability_score >= settings.SUITABILITY_THRESHOLD)
+
+        is_suitable = domain_ok and (
+            suitability_score >= settings.SUITABILITY_THRESHOLD
+        )
+
         effective_score = suitability_score if domain_ok else min(suitability_score, 0.05)
+
         return {
             "suitable": is_suitable,
             "suitability_score": round(effective_score, 6),
@@ -488,49 +539,62 @@ class FibroLensModelService:
         }
 
     def run_hybrid_spatial_inference(self, image: Image.Image) -> dict[str, Any]:
-        """Run Stage 2 + Stage 3 inference using the already-loaded Hybrid model and Grad-CAM."""
+        """Run classification and execute Grad-CAM only for Fibroid predictions."""
         if not self.hybrid_meta.loaded or self.hybrid_model is None:
             raise RuntimeError(self.hybrid_meta.error or "Hybrid model not loaded")
 
         hybrid_tensor = self.preprocess_image(image, self.hybrid_meta)
         hybrid_pred = self.hybrid_model.predict(hybrid_tensor, verbose=0)
+
         model_score = self._extract_binary_score(
             hybrid_pred,
             positive_index=settings.HYBRID_FIBROID_CLASS_INDEX,
             invert_sigmoid=settings.HYBRID_INVERT_BINARY_LABEL,
         )
+
         is_fibroid = model_score >= settings.HYBRID_THRESHOLD
         classification = "Fibroid" if is_fibroid else "Non-Fibroid"
 
-        gradcam_res: GradCamResult = generate_gradcam(
-            model=self.hybrid_model,
-            preprocessed_tensor=hybrid_tensor,
-            original_image=image,
-            configured_layer_name=settings.GRADCAM_LAYER_NAME,
-            positive_class_index=settings.HYBRID_FIBROID_CLASS_INDEX,
-            alpha=settings.GRADCAM_OVERLAY_ALPHA,
-        )
+        spatial_map: np.ndarray | None = None
+        source_type = "unavailable"
 
-        spatial_mask = extract_spatial_mask_from_model_output(hybrid_pred)
-        if spatial_mask is not None:
-            source_type = "segmentation_mask"
-            spatial_map: np.ndarray | None = spatial_mask
-        elif gradcam_res.available and gradcam_res.raw_heatmap is not None:
-            source_type = "gradcam_saliency_proxy"
-            spatial_map = gradcam_res.raw_heatmap
+        if is_fibroid:
+            gradcam_res: GradCamResult = generate_gradcam(
+                model=self.hybrid_model,
+                preprocessed_tensor=hybrid_tensor,
+                original_image=image,
+                configured_layer_name=settings.GRADCAM_LAYER_NAME,
+                positive_class_index=settings.HYBRID_FIBROID_CLASS_INDEX,
+                alpha=settings.GRADCAM_OVERLAY_ALPHA,
+            )
+
+            spatial_mask = extract_spatial_mask_from_model_output(hybrid_pred)
+
+            if spatial_mask is not None:
+                source_type = "segmentation_mask"
+                spatial_map = spatial_mask
+            elif gradcam_res.available and gradcam_res.raw_heatmap is not None:
+                source_type = "gradcam_saliency_proxy"
+                spatial_map = gradcam_res.raw_heatmap
         else:
-            source_type = "unavailable"
-            spatial_map = None
+            # Non-Fibroid predictions must not execute Grad-CAM.
+            gradcam_res = GradCamResult(available=False)
 
         disp_rgb = gradcam_res.display_rgb
+
         if disp_rgb is None:
             orig_rgb = np.asarray(image.convert("RGB"), dtype=np.uint8)
             oh, ow = orig_rgb.shape[:2]
+
             if max(oh, ow) > 640:
                 scale = 640.0 / float(max(oh, ow))
+
                 disp_rgb = np.asarray(
                     image.convert("RGB").resize(
-                        (max(1, int(round(ow * scale))), max(1, int(round(oh * scale)))),
+                        (
+                            max(1, int(round(ow * scale))),
+                            max(1, int(round(oh * scale))),
+                        ),
                         Image.Resampling.LANCZOS,
                     ),
                     dtype=np.uint8,
@@ -556,13 +620,20 @@ class FibroLensModelService:
         min_region_area_px: int | None = None,
         region_activation_threshold: float | None = None,
     ) -> dict[str, Any]:
-        """Run strict two-stage pipeline: Suitability -> Hybrid Classifier -> Grad-CAM -> Region Analysis."""
+        """Run Suitability -> Classification -> Conditional Grad-CAM -> Conditional Region Analysis."""
         if not self.models_ready:
             missing = []
+
             if not self.suitability_meta.loaded:
-                missing.append(self.suitability_meta.error or "Suitability model not loaded")
+                missing.append(
+                    self.suitability_meta.error or "Suitability model not loaded"
+                )
+
             if not self.hybrid_meta.loaded:
-                missing.append(self.hybrid_meta.error or "Hybrid model not loaded")
+                missing.append(
+                    self.hybrid_meta.error or "Hybrid model not loaded"
+                )
+
             raise RuntimeError(" | ".join(missing))
 
         eff_min_area = (
@@ -570,17 +641,23 @@ class FibroLensModelService:
             if min_region_area_px is None
             else int(min_region_area_px)
         )
+
         eff_threshold = (
             settings.REGION_ACTIVATION_THRESHOLD
             if region_activation_threshold is None
             else float(region_activation_threshold)
         )
+
         if eff_min_area < 0:
             raise ValueError("min_area_px must be zero or greater.")
+
         if not (0.0 < eff_threshold < 1.0):
-            raise ValueError("activation_threshold must be strictly between 0.0 and 1.0.")
+            raise ValueError(
+                "activation_threshold must be strictly between 0.0 and 1.0."
+            )
 
         image = self.validate_and_decode_image(file_bytes, filename)
+
         thumbnail_data_url = (
             self.create_thumbnail_data_url(image)
             if settings.STORE_HISTORY_THUMBNAIL
@@ -589,6 +666,7 @@ class FibroLensModelService:
 
         # Stage 1: Ultrasound Suitability Checker
         suit_res = self.check_suitability(image)
+
         if not suit_res["suitable"]:
             return {
                 "suitable": False,
@@ -616,8 +694,10 @@ class FibroLensModelService:
                 "hybrid_model_version": None,
             }
 
-        # Stage 2 & 3: Hybrid U-Net + Swin-inspired Model Inference + Grad-CAM
+        # Stage 2: Hybrid classification.
+        # Stage 3: Grad-CAM is executed only for Fibroid predictions.
         hybrid_res = self.run_hybrid_spatial_inference(image)
+
         classification = hybrid_res["classification"]
         is_fibroid = hybrid_res["is_fibroid"]
         model_score = hybrid_res["model_score"]
@@ -626,9 +706,11 @@ class FibroLensModelService:
         activation_source_type = hybrid_res["source_type"]
         disp_rgb = hybrid_res["display_rgb"]
 
-        # Stage 4: Connected Component Instance Analysis
+        # Stage 4: Multi-Fibroid Instance Analysis.
+        # This stage is executed only when the classification is Fibroid.
         activation_map_png: str | None = None
-        if spatial_map is not None:
+
+        if is_fibroid and spatial_map is not None:
             region_res = analyze_connected_regions(
                 prediction_map=spatial_map,
                 base_rgb=disp_rgb,
@@ -636,9 +718,21 @@ class FibroLensModelService:
                 activation_threshold=eff_threshold,
                 min_area_px=eff_min_area,
             )
+
             activation_map_png = encode_float_map_png_data_url(
                 np.clip(spatial_map, 0.0, 1.0)
             )
+
+        elif not is_fibroid:
+            region_res = RegionAnalysisData(
+                available=False,
+                source_type="unavailable",
+                is_saliency_proxy=False,
+                activation_threshold=eff_threshold,
+                min_area_px=eff_min_area,
+                message="Multi-Fibroid Instance Analysis is only available for Fibroid predictions.",
+            )
+
         else:
             region_res = RegionAnalysisData(
                 available=False,
@@ -682,7 +776,15 @@ class FibroLensModelService:
         }
 
     def health_payload(self) -> dict[str, Any]:
-        errors = [e for e in (self.suitability_meta.error, self.hybrid_meta.error) if e]
+        errors = [
+            e
+            for e in (
+                self.suitability_meta.error,
+                self.hybrid_meta.error,
+            )
+            if e
+        ]
+
         return {
             "status": "ok" if self.models_ready else "models_not_loaded",
             "backend": "fastapi",
@@ -693,16 +795,19 @@ class FibroLensModelService:
             "hybrid_model_path": str(self.hybrid_meta.path),
             "suitability_input_shape": self.suitability_meta.input_shape,
             "hybrid_input_shape": self.hybrid_meta.input_shape,
-            "suitability_preprocess_mode": self.suitability_meta.preprocess_mode
-            if self.suitability_meta.loaded
-            else None,
-            "hybrid_preprocess_mode": self.hybrid_meta.preprocess_mode
-            if self.hybrid_meta.loaded
-            else None,
+            "suitability_preprocess_mode": (
+                self.suitability_meta.preprocess_mode
+                if self.suitability_meta.loaded
+                else None
+            ),
+            "hybrid_preprocess_mode": (
+                self.hybrid_meta.preprocess_mode
+                if self.hybrid_meta.loaded
+                else None
+            ),
             "gradcam_layer_name": self.hybrid_meta.gradcam_layer_name,
             "gradcam_ready": self.hybrid_meta.gradcam_ready,
             "error": " | ".join(errors) if errors else None,
         }
-
 
 model_service = FibroLensModelService()
